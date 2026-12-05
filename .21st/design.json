@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "project": {
+    "name": "docuflow",
+    "productType": "privacy-first document workspace",
+    "stack": [
+      "tailwind-v4"
+    ]
+  },
+  "sources": {
+    "tokens": ["src/styles.css"],
+    "components": [],
+    "assets": [],
+    "instructions": []
+  },
+  "design": {
+    "colorMode": "light with ink-dark navigation",
+    "colors": {
+      "canvas": "warm paper",
+      "surface": "clean white",
+      "ink": "deep charcoal navy",
+      "accent": "cobalt indigo",
+      "highlight": "soft citrus",
+      "semantic": "accessible success, warning, danger and info colors"
+    },
+    "typography": {"body": "Inter", "display": "Sora", "mono": "JetBrains Mono"},
+    "spacing": {"density": "balanced, comfortable workspace"},
+    "radius": {"style": "medium, consistent"},
+    "shadows": {"style": "subtle elevation; avoid heavy glass blur"},
+    "motion": {"landing": "expressive and interactive", "workspace": "brief feedback transitions", "reducedMotion": "respect prefers-reduced-motion"},
+    "density": "balanced"
+  },
+  "components": {
+    "installed": [],
+    "preferredPrimitives": [],
+    "patterns": []
+  },
+  "constraints": {
+    "must": [
+      "Keep local-first privacy claims accurate.",
+      "Preserve existing routes, document behavior and backend contracts.",
+      "Support keyboard use, visible focus, responsive layouts and reduced motion."
+    ],
+    "avoid": [
+      "Do not imply files are uploaded or processed by a remote service.",
+      "Avoid persistent glass blur and distracting motion in work screens."
+    ]
+  },
+  "decisions": [
+    {
+      "id": "electric-studio",
+      "decision": "Use warm paper, ink-dark navigation, cobalt/indigo actions and a restrained citrus highlight across DocuFlow.",
+      "source": "user approval",
+      "date": "2026-12-05"
+    }
+  ],
+  "evidence": [
+    {
+      "fact": "project.stack:tailwind-v4",
+      "source": "package.json"
+    }
+  ],
+  "generatedAt": "2026-12-05T10:23:22.094Z"
+}
