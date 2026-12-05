@@ -7,9 +7,10 @@ DocuFlow is an in-browser document workspace — by default nothing is uploaded 
 all files live in your browser's IndexedDB. On first launch it seeds a few **real demo
 documents** so every viewer and tool is testable immediately.
 
-> One **optional** feature — true in-place PDF text editing — can use a local engine you
-> start yourself (see §8). It binds to `127.0.0.1` only, holds files in memory, and stores
-> nothing. Everything else is 100% in-browser; the engine is off unless you turn it on.
+> Office conversion, OCR, password protection/unlock, presentation editing, PDF reflow
+> and true PDF text replacement use an **optional local engine** (see §8). It binds to
+> `127.0.0.1`; files stay on your machine. Some conversions create temporary files that
+> are removed afterward. The browser library remains in IndexedDB.
 
 ---
 
@@ -17,18 +18,19 @@ documents** so every viewer and tool is testable immediately.
 
 | Requirement | Version | Check with |
 |-------------|---------|------------|
-| Node.js    | ≥ 22 (built on v26) | `node --version` |
+| Node.js    | `^22.22.3` / `^24.15.0` / `≥26`; tested with 24.21 | `node --version` |
 | pnpm       | 11.x    | `pnpm --version` |
 | Browser    | Any modern Chromium / Firefox / Safari | — |
+| Python (optional engine) | ≥ 3.10, with venv and pip | `python --version` (Windows) / `python3 --version` (Unix) |
 
-> This project uses **pnpm**, not npm. If `pnpm` is missing, install it with
-> `corepack enable` (ships with Node) or `npm i -g pnpm`.
+> This project uses **pnpm**. If it is missing, run `npm install -g pnpm@11.28.5`,
+> the version pinned by `package.json`.
 
 ---
 
 ## 2. Install dependencies
 
-From the project root (`/home/phani/Documents/DocViewer`):
+From the cloned project root (the directory containing `package.json`):
 
 ```bash
 pnpm install
@@ -79,6 +81,8 @@ Run these to confirm the core logic is healthy before manual testing.
 ```bash
 pnpm test     # unit tests (Vitest)   — expect all passing
 pnpm e2e      # end-to-end (Playwright) — expect all passing
+pnpm test:engine  # Python processing regressions; installs engine if necessary
+node --test server/engine-process.test.mjs  # cross-platform startup regressions
 ```
 
 > **First e2e run only**, install the browser once:
@@ -86,8 +90,21 @@ pnpm e2e      # end-to-end (Playwright) — expect all passing
 > pnpm exec playwright install chromium
 > ```
 
-**✅ Pass:** both commands finish green. The e2e suite covers dashboard load + demo-data
-seeding, navigation, the command palette, the tools catalog, and opening a PDF.
+For full E2E coverage, run `pnpm engine` once before `pnpm e2e` to install the engine.
+Stop it with Ctrl-C or leave it running: E2E starts an installed engine automatically
+or reuses a healthy one. Windows and Unix virtualenv layouts are supported. If
+`server/.venv` is absent, engine tests explicitly skip; this is a browser-only run.
+A broken virtualenv, startup failure or health timeout fails setup with diagnostics.
+An engine that crashes after setup fails its tests rather than turning them into skips.
+
+**✅ Pass:** all selected tests finish green. The E2E suite covers dashboard/demo
+seeding, navigation, command palette, viewers, editors, PDF tools and engine conversions.
+It starts Angular on port 4280 and limits parallelism to two workers so compilation
+and document conversion do not contend with an unrestricted number of browsers.
+Setup waits for a rendered Angular dashboard before starting the timed tests.
+`pnpm e2e --workers=1` is available for a constrained machine.
+Run one E2E invocation at a time: separate runs share ports 4280 and 8787 and
+can otherwise stop a server another run is still using.
 
 ---
 
@@ -136,6 +153,13 @@ Do these in the running app (`pnpm start`). Each item is "do X → expect Y".
 ### Image tools
 - [ ] Convert an image between PNG / JPEG / WEBP with a quality slider.
 
+### Engine-backed tools (start `pnpm engine` first)
+- [ ] PDF⇄Word, PDF⇄Excel and PDF⇄PowerPoint produce downloadable outputs.
+- [ ] Protect a PDF with a password, then unlock it with that password.
+- [ ] Edit a paragraph with Reflow; edit/reorder/delete presentation slides.
+- [ ] OCR an image-only PDF when Tesseract and its language data are installed;
+      missing dependencies or processing failures show an error.
+
 ### Editor
 - [ ] Rich-text: headings, bold/italic/underline, lists, alignment, links, undo/redo.
 - [ ] Code editor (Markdown/JSON/XML) shows live Markdown preview.
@@ -146,6 +170,12 @@ Do these in the running app (`pnpm start`). Each item is "do X → expect Y".
 - [ ] Storage usage shows a real number.
 - [ ] Clear activity, empty trash, and **Delete all data** each work (the last wipes
       everything and re-seeds demo files on next load).
+
+Uploads and tool sources accept at most **150 MiB per file**. The engine additionally
+allows 1 MiB of multipart request overhead. Excel→PDF accepts up to 2,000 rows and
+40 columns per sheet, and checks expanded XLSX XML against a 256 MiB limit before
+loading it. A larger sheet reports its dimensions instead of silently discarding
+rows or columns.
 
 ---
 
@@ -182,28 +212,38 @@ engine (§8), then in the Edit PDF Find & Replace panel tick **"Server engine"**
 dot shows running / offline). The button changes to **"Replace in document"** — the file is
 sent to your local engine, which removes the matched glyphs via redactions and re-inserts
 the replacement at the original baseline and size, then re-opens the edited result. Export /
-Save then persist that server edit. Replacement font is Helvetica; non-Latin glyphs may drop.
+Save then persist that server edit. The engine selects the closest Base-14 font;
+unsupported non-Latin glyphs remain a limitation. A replacement that cannot fit
+returns an error and leaves the input PDF unchanged.
 
 ### What neither path does
 
-Full **re-typing inside existing text runs with paragraph reflow** (like a word processor) is
-**not** implemented — that needs a LibreOffice / OnlyOffice round-trip, which wrecks layout
-on PDF→DOCX→PDF and is deliberately skipped. Both paths above are targeted edits, not reflow.
+The engine's separate **Reflow** panel rewrites one paragraph inside its existing box.
+It reports an error if the replacement cannot fit at the supported minimum font size.
+Full reflow across pages, with surrounding content moved like a word processor, is
+not implemented.
 
 ---
 
-## 8. Optional local PDF engine (for true in-place text edit)
+## 8. Optional local document engine
 
-This is the only non-browser feature, and it's **optional** — the app is fully usable without it.
-It's a local Flask + **PyMuPDF** service used only for path B above.
+The browser tools work without the engine. Start it to enable true PDF replacement,
+paragraph reflow, Office conversions, OCR, encryption/unlock and presentation editing.
+It is a local Flask/PyMuPDF service, not a remote upload service.
 
 ```bash
 pnpm engine
 ```
 
-- **First run** builds a Python virtualenv at `server/.venv` (via `uv` or `pip`) and then serves.
-  No system packages or `sudo` needed.
-- Serves on **http://127.0.0.1:8787** only — localhost-bound, in-memory, stores nothing.
+- **First run** finds Python ≥ 3.10 (`py -3` / `python` on Windows, `python3` / `python`
+  on Unix), creates `server/.venv`, and installs `server/pyproject.toml` dependencies
+  with pip. No Bash, virtualenv activation or `uv` is required.
+- Serves on **http://127.0.0.1:8787** only. It has no persistent file library;
+  temporary conversion files are cleaned up after each operation.
+- **Scanned-page OCR** additionally needs Tesseract and language data installed on
+  your machine. Set `TESSDATA_PREFIX` if PyMuPDF cannot find the language data.
+- Chrome/Chromium on PATH is optional for HTML printing; without a usable browser,
+  the available conversion fallback is used and output layout can differ.
 - Leave it running in its own terminal; use the app as normal and toggle **Server engine** in
   the Edit PDF panel. Stop it with `Ctrl-C`.
 
@@ -211,11 +251,13 @@ pnpm engine
 the engine status dot turns to **running**; a "Replace in document" run reports matches replaced
 and the edited PDF re-opens with the old text genuinely gone.
 
-Endpoints (for reference): `GET /api/health` → `{ok,engine,version}`; `POST /api/replace`
-(multipart `file` + `options` JSON) → edited `application/pdf`. CORS allows localhost origins only.
+Check [http://127.0.0.1:8787/api/health](http://127.0.0.1:8787/api/health) for
+`{ok,engine,version,features}`. See [server/README.md](server/README.md) for endpoints,
+conversion limits and setup repair commands. CORS allows localhost origins only.
 
-> If `server/.venv` doesn't exist, the engine-mode e2e test (`e2e/engine.spec.ts`) **skips**
-> cleanly rather than failing — the engine is optional.
+> `pnpm test:engine` installs/reuses the same virtualenv and runs Python unittest
+> discovery. Engine-backed E2E tests skip only when no virtualenv and no healthy
+> engine exist. If an installed engine cannot start, fix the reported setup error.
 
 ---
 
@@ -240,12 +282,14 @@ Still intentionally **not** implemented — do **not** report as failures:
 
 | Symptom | Fix |
 |---------|-----|
-| `pnpm: command not found` | `corepack enable` or `npm i -g pnpm` |
-| Port 4200 already in use | `pnpm start -- --port 4300` |
+| `pnpm: command not found` | `npm install -g pnpm@11.28.5` |
+| Port 4200 already in use | `pnpm exec ng serve --port 4300` |
 | PDF viewer blank | Confirm `pdf.worker.min.mjs` is served (it's copied to the app root by the build); hard-refresh. |
 | e2e fails to launch a browser | Run `pnpm exec playwright install chromium` once. |
 | Weird state after testing | **Settings → Delete all data**, then reload. |
 | "Server engine" stays **offline** | Start it with `pnpm engine` in a separate terminal; confirm it's serving on `127.0.0.1:8787`. The browser cover+restamp still works without it. |
+| E2E engine setup fails | Read the captured engine error. Run `pnpm engine` directly; reinstall dependencies with the repair commands in `server/README.md` if needed. |
+| OCR returns a missing language error | Install Tesseract language data and set `TESSDATA_PREFIX` to its tessdata directory if necessary. |
 
 ---
 
@@ -254,8 +298,10 @@ Still intentionally **not** implemented — do **not** report as failures:
 ```bash
 pnpm install        # 1. deps
 pnpm test           # 2. unit tests  (green)
-pnpm e2e            # 3. e2e tests    (green)  — first time: pnpm exec playwright install chromium
-pnpm start          # 4. run → http://localhost:4200  → walk section 6 checklist
-pnpm build          # 5. prod build   (exit 0)
-pnpm engine         # 6. OPTIONAL — local PDF engine for true in-place text edit (§8)
+pnpm test:engine    # 3. engine setup + regressions (requires Python ≥ 3.10)
+pnpm exec playwright install chromium
+pnpm e2e            # 4. full E2E; starts installed engine + Angular automatically
+pnpm start          # 5. run → http://localhost:4200 → walk section 6 checklist
+pnpm build          # 6. prod build (exit 0)
+pnpm engine         # 7. local document engine for manual engine-backed tools (§8)
 ```

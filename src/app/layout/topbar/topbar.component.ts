@@ -10,12 +10,12 @@ import { UploadService } from '../../core/services/upload.service';
   imports: [IconComponent],
   host: {
     class:
-      'sticky top-0 z-30 flex h-16 items-center gap-2 border-b bg-bg/80 px-3 backdrop-blur-md sm:px-4',
+      'sticky top-0 z-30 flex h-16 items-center gap-2 border-b bg-bg px-3 sm:px-4',
   },
   template: `
     <!-- Mobile: open sidebar -->
-    <button type="button" class="btn-icon size-9 md:hidden" (click)="ui.openMobileSidebar()" aria-label="Open menu">
-      <app-icon name="menu" [size]="20" />
+    <button type="button" class="btn-icon size-9 md:hidden" (click)="ui.openMobileSidebar()" [attr.aria-expanded]="ui.mobileSidebarOpen()" [attr.aria-label]="ui.mobileSidebarOpen() ? 'Close menu' : 'Open menu'">
+      <app-icon [name]="ui.mobileSidebarOpen() ? 'x' : 'menu'" [size]="20" />
     </button>
 
     <!-- Global search (opens command palette) -->

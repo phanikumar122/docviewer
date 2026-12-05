@@ -27,7 +27,7 @@ import { LibraryService } from '../core/services/library.service';
   template: `
     <!-- Desktop sidebar rail -->
     <aside
-      class="hidden shrink-0 border-r md:block"
+      class="hidden shrink-0 border-r border-line md:block"
       [style.width.px]="ui.sidebarCollapsed() ? 72 : 256"
       style="transition: width .22s cubic-bezier(.4,0,.2,1)"
     >
@@ -37,7 +37,7 @@ import { LibraryService } from '../core/services/library.service';
     <!-- Mobile drawer -->
     @if (ui.mobileSidebarOpen()) {
       <div class="fixed inset-0 z-50 md:hidden">
-        <div class="drawer-backdrop absolute inset-0 bg-black/50 backdrop-blur-sm" (click)="ui.closeMobileSidebar()"></div>
+        <div class="drawer-backdrop absolute inset-0 bg-black/50" (click)="ui.closeMobileSidebar()"></div>
         <div class="drawer-panel absolute inset-y-0 left-0 w-64 border-r shadow-[var(--shadow-pop)]">
           <app-sidebar />
         </div>

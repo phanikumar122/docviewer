@@ -3,8 +3,9 @@
   <button type="button" class="btn-icon size-9" (click)="back()" aria-label="Back"><app-icon name="arrow-left" [size]="18" /></button>
   <input
     type="text"
+    [disabled]="loading() || !!loadError()"
     [value]="docName()"
-    (input)="docName.set($any($event.target).value)"
+    (input)="onNameInput($any($event.target).value)"
     class="min-w-0 flex-1 rounded-[--radius-sm] border border-transparent bg-transparent px-2 py-1 text-sm font-semibold outline-none hover:border-line focus:border-line focus:bg-surface-2"
     aria-label="Document name"
   />
@@ -18,11 +19,11 @@
   </div>
 
   @if (mode() === 'code' && file()) {
-    <button type="button" class="btn btn-outline btn-sm" (click)="saveText()"><app-icon name="save" [size]="15" /> Save</button>
+    <button type="button" class="btn btn-outline btn-sm" [disabled]="loading() || !!loadError()" (click)="saveText()"><app-icon name="save" [size]="15" /> Save</button>
   }
 
   <div class="relative">
-    <button type="button" class="btn btn-primary btn-sm" (click)="showExport.set(!showExport())">
+    <button type="button" class="btn btn-primary btn-sm" [disabled]="loading() || !!loadError()" (click)="showExport.set(!showExport())">
       <app-icon name="file-down" [size]="15" /> Save as <app-icon name="chevron-down" [size]="14" />
     </button>
     @if (showExport()) {
@@ -76,17 +77,20 @@
     <div class="flex h-full items-center justify-center gap-2 text-sm text-muted"><app-spinner [size]="18" /> Loading…</div>
   }
 
-  @if (mode() === 'rich') {
+  @if (loadError()) {
+    <p role="alert" class="p-6 text-sm text-danger">{{ loadError() }}</p>
+  } @else if (!loading() && mode() === 'rich') {
     <div class="h-full overflow-y-auto px-4 py-6">
       <div
         #rich
+        [innerHTML]="richHtml()"
         contenteditable="true"
         (input)="onRichInput()"
         class="prose-editor mx-auto min-h-[60vh] max-w-3xl rounded-[--radius-md] border bg-surface p-10 shadow-[var(--shadow-card)] outline-none"
         spellcheck="true"
       ></div>
     </div>
-  } @else {
+  } @else if (!loading()) {
     <div class="flex h-full min-h-0">
       <textarea
         #codeArea

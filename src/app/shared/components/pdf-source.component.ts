@@ -3,7 +3,7 @@ import { IconComponent } from './icon.component';
 import { FileBadgeComponent } from './file-badge.component';
 import { DropZoneComponent } from './drop-zone.component';
 import { FilePickerService } from '../../core/services/file-picker.service';
-import { LibraryService } from '../../core/services/library.service';
+import { LibraryService, MAX_FILE_SIZE } from '../../core/services/library.service';
 import { ToastService } from '../../core/services/toast.service';
 import { detectKind, type FileKind } from '../../core/models';
 import { formatBytes, uid } from '../util/format';
@@ -15,6 +15,9 @@ export interface SourceItem {
   kind: FileKind;
   size: number;
 }
+
+/** Bound retained tool input, including sources added in separate selections. */
+const MAX_SOURCE_BYTES = 2 * MAX_FILE_SIZE;
 
 /**
  * Reusable source selector for processing tools. Lets the user add files by
@@ -84,29 +87,80 @@ export class PdfSourceComponent {
   protected readonly formatBytes = formatBytes;
 
   protected readonly items = signal<SourceItem[]>([]);
+  private additions: Promise<void> = Promise.resolve();
 
   async addFiles(files: File[]): Promise<void> {
-    const allowed = this.kinds();
-    const next: SourceItem[] = [];
-    for (const file of files) {
-      const kind = detectKind(file.name, file.type);
-      if (!allowed.includes(kind)) {
-        this.toast.error('Unsupported file', `${file.name} is not a ${allowed.join('/')} file.`);
-        continue;
+    return this.enqueue(async () => {
+      const allowed = this.kinds();
+      const valid = files.filter((file) => {
+        if (!allowed.includes(detectKind(file.name, file.type))) {
+          this.toast.error('Unsupported file', `${file.name} is not a ${allowed.join('/')} file.`);
+          return false;
+        }
+        return this.withinLimits(file.name, file.size, 0);
+      });
+      const selected = this.multiple() ? valid : valid.slice(-1);
+      const next: SourceItem[] = [];
+      let retained = this.retainedBytes();
+      for (const file of selected) {
+        if (!this.withinLimits(file.name, file.size, retained)) continue;
+        try {
+          const bytes = await file.arrayBuffer();
+          next.push({ id: uid('src'), name: file.name, bytes, kind: detectKind(file.name, file.type), size: file.size });
+          retained += file.size;
+        } catch (error) {
+          this.toast.error('Could not read file', `${file.name}: ${error instanceof Error ? error.message : 'Read failed.'}`);
+        }
       }
-      next.push({ id: uid('src'), name: file.name, bytes: await file.arrayBuffer(), kind, size: file.size });
-    }
-    this.commit(this.multiple() ? [...this.items(), ...next] : next.slice(-1));
+      if (next.length) this.commit(this.multiple() ? [...this.items(), ...next] : next);
+    });
   }
 
   async addFromLibrary(): Promise<void> {
     const picked = await this.picker.pick({ kinds: this.kinds(), multiple: this.multiple() });
-    const next: SourceItem[] = [];
-    for (const doc of picked) {
-      const bytes = await this.library.getArrayBuffer(doc.id);
-      if (bytes) next.push({ id: uid('src'), name: doc.name, bytes, kind: doc.kind, size: doc.size });
+    return this.enqueue(async () => {
+      const valid = picked.filter((doc) => this.withinLimits(doc.name, doc.size, 0));
+      const selected = this.multiple() ? valid : valid.slice(-1);
+      const next: SourceItem[] = [];
+      let retained = this.retainedBytes();
+      for (const doc of selected) {
+        if (!this.withinLimits(doc.name, doc.size, retained)) continue;
+        try {
+          const blob = await this.library.getBlob(doc.id);
+          if (!blob) throw new Error('File content is missing.');
+          if (!this.withinLimits(doc.name, blob.size, retained)) continue;
+          const bytes = await blob.arrayBuffer();
+          next.push({ id: uid('src'), name: doc.name, bytes, kind: doc.kind, size: blob.size });
+          retained += blob.size;
+        } catch (error) {
+          this.toast.error('Could not read file', `${doc.name}: ${error instanceof Error ? error.message : 'Read failed.'}`);
+        }
+      }
+      if (next.length) this.commit(this.multiple() ? [...this.items(), ...next] : next);
+    });
+  }
+
+  private retainedBytes(): number {
+    return this.items().reduce((total, item) => total + item.size, 0);
+  }
+
+  private withinLimits(name: string, size: number, retained: number): boolean {
+    if (size > MAX_FILE_SIZE) {
+      this.toast.error('File too large', `${name} exceeds the ${formatBytes(MAX_FILE_SIZE)} per-file limit.`);
+      return false;
     }
-    if (next.length) this.commit(this.multiple() ? [...this.items(), ...next] : next.slice(-1));
+    if (retained + size > MAX_SOURCE_BYTES) {
+      this.toast.error('Source limit reached', `${name} would exceed ${formatBytes(MAX_SOURCE_BYTES)} of loaded sources. Remove a source first.`);
+      return false;
+    }
+    return true;
+  }
+
+  private enqueue(add: () => Promise<void>): Promise<void> {
+    // Serialize selections so concurrent drops cannot each reserve the same room.
+    const pending = this.additions.then(add);
+    this.additions = pending.catch(() => {});
+    return pending;
   }
 
   remove(id: string): void {

@@ -19,7 +19,10 @@ test('sidebar navigation reaches the file manager', async ({ page }) => {
 
 test('command palette opens with the keyboard shortcut', async ({ page }) => {
   await page.goto('/dashboard');
-  await page.keyboard.press('Control+k');
+  // Navigation completes before Angular has necessarily mounted the shell's
+  // document keyboard listener. A rendered route proves bootstrap completed.
+  await expect(page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ })).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+k');
   await expect(page.getByPlaceholder(/Search files, tools and actions/)).toBeVisible();
   await page.keyboard.press('Escape');
 });

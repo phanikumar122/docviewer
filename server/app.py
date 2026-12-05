@@ -18,16 +18,28 @@ from __future__ import annotations
 import io
 import json
 import os
+import posixpath
 import re
 import tempfile
+import zipfile
+from html import escape
+from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pymupdf as fitz  # PyMuPDF (the `fitz` alias is the historical module name)
 from flask import Flask, Response, jsonify, request
 
 app = Flask(__name__)
 
-MAX_UPLOAD = 100 * 1024 * 1024  # 100 MB
-app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
+MAX_UPLOAD = 150 * 1024 * 1024  # Match the library's 150 MiB file cap.
+MULTIPART_ALLOWANCE = 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD + MULTIPART_ALLOWANCE
+app.config["MAX_FORM_MEMORY_SIZE"] = MULTIPART_ALLOWANCE
+
+
+@app.errorhandler(413)
+def upload_too_large(_error=None) -> Response:
+    return jsonify({"error": "Upload exceeds the 150 MiB file limit or the request metadata allowance."}), 413
 
 # The app may run on any localhost port (dev server, preview, e2e). Since the
 # engine is bound to loopback anyway, allow any loopback origin — but nothing
@@ -90,7 +102,7 @@ def find_chrome() -> str | None:
 
 
 def print_html_to_pdf(html: str) -> bytes | None:
-    """Render HTML string to PDF using headless Chrome/Chromium."""
+    """Render document HTML with scripts and external resources disabled."""
     chrome = find_chrome()
     if not chrome:
         return None
@@ -101,16 +113,25 @@ def print_html_to_pdf(html: str) -> bytes | None:
             h_path = os.path.join(d, "doc.html")
             out_path = os.path.join(d, "out.pdf")
             with open(h_path, "w", encoding="utf-8") as f:
+                # Apply the policy before any document-derived markup for every
+                # caller (PPTX and Word). Data images and inline CSS retain layout.
+                policy = ('<meta http-equiv="Content-Security-Policy" content="'
+                          "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; "
+                          "img-src data:; font-src data:; base-uri 'none'; form-action 'none'\">")
+                html, inserted = re.subn(r"<head\b[^>]*>", lambda m: m.group(0) + policy,
+                                         html, count=1, flags=re.IGNORECASE)
+                if not inserted:
+                    html = "<head>" + policy + "</head>" + html
                 f.write(html)
             proc = subprocess.run(
                 [
                     chrome,
                     "--headless",
                     "--disable-gpu",
-                    "--no-sandbox",
+                    f"--user-data-dir={os.path.join(d, 'chrome-profile')}",
                     "--no-pdf-header-footer",
                     f"--print-to-pdf={out_path}",
-                    f"file://{h_path}",
+                    Path(h_path).resolve().as_uri(),
                 ],
                 capture_output=True,
                 check=False,
@@ -351,13 +372,13 @@ def replace_in_pdf(
             for bbox, origin, size, color, font, new_text in jobs:
                 avail = page_right - origin[0] - 4
                 fs = _fit_size(new_text, font, size, avail)
-                try:
-                    page.insert_text(
+                if new_text:
+                    inserted = page.insert_text(
                         (origin[0], origin[1]), new_text,
                         fontsize=fs, color=color, fontname=font,
                     )
-                except Exception:
-                    pass
+                    if inserted <= 0:
+                        raise ValueError(f"Text insertion failed on page {page.number + 1}; no edited PDF was produced.")
 
             # Stamp cross-span replacements at the match origin.
             if replace:
@@ -369,13 +390,12 @@ def replace_in_pdf(
                     baseline_y = span["origin"][1] if span else rect.y1 - rect.height * 0.2
                     avail = page_right - rect.x0 - 4
                     fs = _fit_size(replace, font, size, avail)
-                    try:
-                        page.insert_text(
-                            (rect.x0, baseline_y), replace,
-                            fontsize=fs, color=color, fontname=font,
-                        )
-                    except Exception:
-                        pass
+                    inserted = page.insert_text(
+                        (rect.x0, baseline_y), replace,
+                        fontsize=fs, color=color, fontname=font,
+                    )
+                    if inserted <= 0:
+                        raise ValueError(f"Text insertion failed on page {page.number + 1}; no edited PDF was produced.")
             else:
                 total += len(cross)
 
@@ -391,15 +411,9 @@ def replace() -> Response:
     if request.method == "OPTIONS":
         return Response(status=204)
 
-    upload = request.files.get("file")
-    if upload is None:
-        return jsonify({"error": "No PDF uploaded (field 'file')."}), 400
-
-    opts_raw = request.form.get("options", "{}")
-    try:
-        opts = json.loads(opts_raw)
-    except json.JSONDecodeError:
-        return jsonify({"error": "Bad 'options' JSON."}), 400
+    data, opts, err = _read_upload()
+    if err:
+        return err
 
     find = str(opts.get("find", ""))
     if not find:
@@ -407,10 +421,6 @@ def replace() -> Response:
     replace_with = str(opts.get("replace", ""))
     match_case = bool(opts.get("matchCase", False))
     whole_word = bool(opts.get("wholeWord", False))
-
-    data = upload.read()
-    if not data:
-        return jsonify({"error": "Empty file."}), 400
 
     try:
         out, matches, pages = replace_in_pdf(data, find, replace_with, match_case, whole_word)
@@ -446,7 +456,9 @@ def _read_upload() -> tuple[bytes | None, dict, Response | None]:
         opts = json.loads(request.form.get("options", "{}"))
     except json.JSONDecodeError:
         return None, {}, (jsonify({"error": "Bad 'options' JSON."}), 400)
-    data = upload.read()
+    data = upload.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
+        return None, {}, upload_too_large()
     if not data:
         return None, {}, (jsonify({"error": "Empty file."}), 400)
     return data, opts, None
@@ -970,6 +982,96 @@ def word_to_pdf() -> Response:
     return _pdf_resp(out)
 
 
+MAX_EXCEL_ROWS = 2000
+MAX_EXCEL_COLS = 40
+MAX_EXCEL_XML_BYTES = 256 * 1024 * 1024
+
+
+def _validate_xlsx_dimensions(data: bytes, max_rows: int, max_cols: int) -> None:
+    """Check actual worksheet cell coordinates before openpyxl builds cell objects."""
+    from openpyxl.utils.cell import column_index_from_string
+
+    main_ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    doc_rel_ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    pkg_rel_ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+    cell_ref = re.compile(r"^([A-Za-z]+)([0-9]+)$")
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = {info.filename: info for info in archive.infolist()}
+            xml_size = sum(
+                info.file_size for name, info in entries.items()
+                if name.startswith("xl/") and name.endswith(".xml")
+            )
+            if xml_size > MAX_EXCEL_XML_BYTES:
+                raise ValueError(
+                    f"Expanded workbook XML exceeds the {MAX_EXCEL_XML_BYTES // (1024 * 1024)} MiB conversion limit."
+                )
+
+            workbook_path = "xl/workbook.xml"
+            rels_path = "xl/_rels/workbook.xml.rels"
+            if workbook_path not in entries or rels_path not in entries:
+                raise ValueError("Spreadsheet is missing its workbook metadata.")
+            with archive.open(workbook_path) as stream:
+                workbook = ET.parse(stream).getroot()
+            with archive.open(rels_path) as stream:
+                rels_root = ET.parse(stream).getroot()
+
+            relationships = {
+                rel.attrib["Id"]: (rel.attrib.get("Target", ""), rel.attrib.get("Type", ""))
+                for rel in rels_root.findall(f"{pkg_rel_ns}Relationship")
+            }
+            sheets = workbook.find(f"{main_ns}sheets")
+            if sheets is None:
+                raise ValueError("Spreadsheet does not contain any worksheets.")
+
+            for sheet in sheets.findall(f"{main_ns}sheet"):
+                title = sheet.attrib.get("name", "Worksheet")
+                relation = relationships.get(sheet.attrib.get(f"{doc_rel_ns}id", ""))
+                if not relation or not relation[1].endswith("/worksheet"):
+                    continue
+                target = relation[0]
+                member = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("xl", target))
+                if member.startswith("../") or member not in entries:
+                    raise ValueError(f"Worksheet '{title}' is missing from the workbook archive.")
+
+                def validate_coordinate(reference: str) -> None:
+                    match = cell_ref.fullmatch(reference)
+                    if not match:
+                        return
+                    column = column_index_from_string(match.group(1))
+                    row = int(match.group(2))
+                    if row > max_rows or column > max_cols:
+                        raise ValueError(
+                            f"Worksheet '{title}' extends beyond {max_rows} rows or {max_cols} columns; "
+                            "no content was truncated."
+                        )
+
+                last_row = 0
+                with archive.open(member) as stream:
+                    for event, element in ET.iterparse(stream, events=("start", "end")):
+                        tag = element.tag.rsplit("}", 1)[-1]
+                        if event == "start" and tag == "row":
+                            row = int(element.attrib.get("r", last_row + 1))
+                            last_row = max(last_row, row)
+                            if row > max_rows:
+                                raise ValueError(
+                                    f"Worksheet '{title}' extends beyond {max_rows} rows or {max_cols} columns; "
+                                    "no content was truncated."
+                                )
+                        elif event == "start" and tag == "c":
+                            validate_coordinate(element.attrib.get("r", ""))
+                        elif event == "start" and tag == "mergeCell":
+                            for reference in element.attrib.get("ref", "").split(":"):
+                                validate_coordinate(reference)
+                        elif event == "end" and tag in {"c", "row", "mergeCell"}:
+                            element.clear()
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Spreadsheet is not a valid .xlsx workbook.") from exc
+    except ET.ParseError as exc:
+        raise ValueError("Spreadsheet contains invalid workbook XML.") from exc
+
+
 def excel_to_pdf(data: bytes) -> bytes:
     """Render an .xlsx workbook to PDF: one section per sheet, cells in a grid
     with bold/alignment and merged-cell spans preserved. Values are shown as the
@@ -982,8 +1084,16 @@ def excel_to_pdf(data: bytes) -> bytes:
     from reportlab.platypus import Paragraph, PageBreak, SimpleDocTemplate, Spacer, Table, TableStyle
     from xml.sax.saxutils import escape
 
-    MAX_ROWS, MAX_COLS = 2000, 40
+    _validate_xlsx_dimensions(data, MAX_EXCEL_ROWS, MAX_EXCEL_COLS)
     wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+    for ws in wb.worksheets:
+        if ws.max_row > MAX_EXCEL_ROWS or ws.max_column > MAX_EXCEL_COLS:
+            wb.close()
+            raise ValueError(
+                f"Worksheet '{ws.title}' has {ws.max_row} rows and {ws.max_column} columns; "
+                f"PDF conversion supports at most {MAX_EXCEL_ROWS} rows and {MAX_EXCEL_COLS} columns per sheet. "
+                "Split the worksheet before converting; no content was truncated."
+            )
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=24, rightMargin=24, topMargin=24, bottomMargin=24)
     head = ParagraphStyle("h", fontName="Helvetica-Bold", fontSize=13, spaceAfter=6)
@@ -994,8 +1104,8 @@ def excel_to_pdf(data: bytes) -> bytes:
         if si > 0:
             story.append(PageBreak())
         story.append(Paragraph(escape(ws.title), head))
-        ncols = min(ws.max_column or 1, MAX_COLS)
-        nrows = min(ws.max_row or 1, MAX_ROWS)
+        ncols = ws.max_column or 1
+        nrows = ws.max_row or 1
         rows: list = []
         for r, row in enumerate(ws.iter_rows(max_row=nrows, max_col=ncols)):
             cells = []
@@ -1203,7 +1313,7 @@ body {{ margin: 0; padding: 0; background: #ffffff; font-family: -apple-system, 
                     except Exception:
                         pass
                     cell_text = (
-                        "<br/>".join(p.text.strip() for p in cell.text_frame.paragraphs if p.text.strip()) or "&nbsp;"
+                        "<br/>".join(escape(p.text.strip()) for p in cell.text_frame.paragraphs if p.text.strip()) or "&nbsp;"
                     )
                     out.append(
                         f'<td style="background:{bg}; border:1px solid #cbd5e1; padding:6px 10px; font-size:12px; color:#1e293b; vertical-align:middle;">{cell_text}</td>'
@@ -1215,7 +1325,7 @@ body {{ margin: 0; padding: 0; background: #ffffff; font-family: -apple-system, 
         if getattr(shape, "shape_type", None) == MSO_SHAPE_TYPE.PICTURE:
             try:
                 b64 = base64.b64encode(shape.image.blob).decode("ascii")
-                mime = shape.image.content_type or "image/png"
+                mime = escape(shape.image.content_type or "image/png", quote=True)
                 return f'<img class="shape" src="data:{mime};base64,{b64}" style="left:{x:.1f}pt; top:{y:.1f}pt; width:{w:.1f}pt; height:{h:.1f}pt; object-fit:contain;" />'
             except Exception:
                 pass
@@ -1266,7 +1376,7 @@ body {{ margin: 0; padding: 0; background: #ffffff; font-family: -apple-system, 
                 b_style = "font-weight:bold;" if bold else ""
                 i_style = "font-style:italic;" if italic else ""
                 text_html.append(
-                    f'<div style="font-size:{sz:.1f}pt; color:{color}; text-align:{align}; margin:2px 0; line-height:1.25; {b_style} {i_style}">{txt}</div>'
+                    f'<div style="font-size:{sz:.1f}pt; color:{color}; text-align:{align}; margin:2px 0; line-height:1.25; {b_style} {i_style}">{escape(txt)}</div>'
                 )
 
         return f'<div class="shape" style="{"; ".join(style)}">{"".join(text_html)}</div>'
@@ -1529,7 +1639,7 @@ def pdf_to_ppt(data: bytes) -> bytes:
     """Convert a PDF into an editable PowerPoint presentation.
 
     Creates a slide per page matching the page dimensions. Renders a crisp
-    high-resolution background image (200 DPI) for visual exactness, and overlays
+    high-resolution background image (200 DPI) with editable text removed, and overlays
     native, editable text boxes at exact coordinates with matching font sizes,
     colors, bold/italic styles and word wrapping — giving the user the best of
     both worlds: visually perfect slides that are directly editable in PowerPoint.
@@ -1552,13 +1662,25 @@ def pdf_to_ppt(data: bytes) -> bytes:
             pw = Emu(int(page.rect.width * 12700))
             ph = Emu(int(page.rect.height * 12700))
 
-            # Render crisp high-DPI slide background (200 DPI)
-            pix = page.get_pixmap(dpi=200)
-            slide.shapes.add_picture(io.BytesIO(pix.tobytes("png")), 0, 0, width=pw, height=ph)
-
-            # Overlay native editable text boxes
             blocks = page.get_text("blocks")
             text_blocks = [b for b in blocks if b[6] == 0 and b[4].strip()]
+
+            # Remove only the text we will recreate as editable boxes. Work on a
+            # copy so extraction still sees the original text and formatting.
+            with fitz.open() as background:
+                background.insert_pdf(doc, from_page=page.number, to_page=page.number)
+                bg_page = background[0]
+                for block in text_blocks:
+                    bg_page.add_redact_annot(fitz.Rect(block[:4]), fill=None)
+                if text_blocks:
+                    bg_page.apply_redactions(
+                        images=getattr(fitz, "PDF_REDACT_IMAGE_NONE", 0),
+                        graphics=getattr(fitz, "PDF_REDACT_LINE_ART_NONE", 0),
+                    )
+                pix = bg_page.get_pixmap(dpi=200)
+                slide.shapes.add_picture(io.BytesIO(pix.tobytes("png")), 0, 0, width=pw, height=ph)
+
+            # Overlay native editable text boxes
 
             spans_map: list[dict] = []
             try:
@@ -1702,13 +1824,8 @@ def ocr_pdf(data: bytes, language: str = "eng", dpi: int = 300) -> tuple[bytes, 
             pix = page.get_pixmap(dpi=dpi)
             try:
                 ocr_bytes = pix.pdfocr_tobytes(language=language)
-            except Exception:  # noqa: BLE001 — OCR unavailable → keep the image page
-                tmp = fitz.open()
-                tp = tmp.new_page(width=page.rect.width, height=page.rect.height)
-                tp.insert_image(tp.rect, pixmap=pix)
-                out.insert_pdf(tmp)
-                tmp.close()
-                continue
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(f"OCR failed on page {page.number + 1}: {exc}") from exc
             with fitz.open("pdf", ocr_bytes) as ocr_doc:
                 out.insert_pdf(ocr_doc)
             ocr_pages += 1
@@ -1746,7 +1863,7 @@ def reflow_pdf(data: bytes, edits: list[dict]) -> bytes:
             by_page[int(e.get("page", 1)) - 1].append(e)
         for pno, es in by_page.items():
             if pno < 0 or pno >= doc.page_count:
-                continue
+                raise ValueError(f"Page {pno + 1} does not exist; no edited PDF was produced.")
             page = doc[pno]
             for e in es:
                 page.add_redact_annot(fitz.Rect(e["rect"]), fill=None)
@@ -1773,6 +1890,11 @@ def reflow_pdf(data: bytes, edits: list[dict]) -> bytes:
                     if leftover >= 0:
                         break
                     s -= 0.5
+                else:
+                    raise ValueError(
+                        f"Replacement text on page {pno + 1} does not fit its rectangle at a font size of at least 5 pt; "
+                        "enlarge the text box or shorten the text. No edited PDF was produced."
+                    )
         return doc.tobytes(deflate=True, garbage=3)
     finally:
         doc.close()

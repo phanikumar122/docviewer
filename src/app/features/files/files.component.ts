@@ -59,12 +59,15 @@ export class FilesComponent {
 
   protected readonly loaded = this.library.loaded;
 
+  /** Route input binding supplies undefined when a route has no folderId. */
+  private readonly activeFolderId = computed(() => this.folderId() ?? null);
+
   protected readonly currentFolder = computed<DocFolder | null>(() =>
-    this.folderId() ? this.library.folderById(this.folderId()!) ?? null : null,
+    this.activeFolderId() ? this.library.folderById(this.activeFolderId()!) ?? null : null,
   );
 
   protected readonly subFolders = computed<DocFolder[]>(() =>
-    this.mode() === 'all' ? this.library.childFolders(this.folderId()) : [],
+    this.mode() === 'all' ? this.library.childFolders(this.activeFolderId()) : [],
   );
 
   protected readonly files = computed<DocFile[]>(() => {
@@ -80,7 +83,7 @@ export class FilesComponent {
         list = this.library.trashedFiles();
         break;
       default:
-        list = this.library.filesInFolder(this.folderId());
+        list = this.library.filesInFolder(this.activeFolderId());
     }
     const q = this.query().trim().toLowerCase();
     if (q) list = list.filter((f) => f.name.toLowerCase().includes(q));
@@ -112,14 +115,14 @@ export class FilesComponent {
           ? this.library.starredFiles()
           : this.mode() === 'recent'
             ? this.library.recentFiles()
-            : this.library.filesInFolder(this.folderId());
+            : this.library.filesInFolder(this.activeFolderId());
     base.forEach((f) => kinds.add(f.kind));
     return [...kinds];
   });
 
   protected readonly crumbs = computed<Crumb[]>(() => {
     if (this.mode() !== 'all') return [];
-    const path = this.library.folderPath(this.folderId());
+    const path = this.library.folderPath(this.activeFolderId());
     return [{ label: 'All Files', route: '/files' }, ...path.map((f) => ({ label: f.name, route: ['/files', f.id] }))];
   });
 
@@ -170,11 +173,13 @@ export class FilesComponent {
       this.detailsId.set(file.id);
       return;
     }
-    void this.library.markOpened(file.id);
     const meta = kindMeta(file.kind);
     if (meta.hasViewer || file.kind === 'pdf') void this.router.navigate(['/viewer', file.id]);
     else if (meta.hasEditor) void this.router.navigate(['/editor', file.id]);
-    else this.detailsId.set(file.id);
+    else {
+      void this.library.markOpened(file.id);
+      this.detailsId.set(file.id);
+    }
   }
 
   // ---- uploads -----------------------------------------------------------
@@ -200,11 +205,11 @@ export class FilesComponent {
   }
 
   protected onFilesDropped(files: File[]): void {
-    void this.upload.importAll(files, this.mode() === 'all' ? this.folderId() : null);
+    void this.upload.importAll(files, this.mode() === 'all' ? this.activeFolderId() : null);
   }
 
   protected uploadClick(): void {
-    void this.upload.pickAndImport(this.mode() === 'all' ? this.folderId() : null);
+    void this.upload.pickAndImport(this.mode() === 'all' ? this.activeFolderId() : null);
   }
 
   // ---- view helpers ------------------------------------------------------
@@ -236,7 +241,7 @@ export class FilesComponent {
   // ---- actions -----------------------------------------------------------
   protected async newFolder(): Promise<void> {
     const name = prompt('Folder name', 'New folder');
-    if (name) await this.library.createFolder(name, this.folderId());
+    if (name) await this.library.createFolder(name, this.activeFolderId());
   }
 
   protected async star(file: DocFile): Promise<void> {
@@ -260,11 +265,28 @@ export class FilesComponent {
       return;
     }
     const ids = [...this.selectedIds()];
-    const names = folders.map((f) => f.name).join(', ');
-    const target = prompt(`Move ${ids.length} item(s) to which folder?\nAvailable: ${names}\n(leave blank for All Files)`, '');
+    const paths = folders.map((folder) => ({ folder, path: this.library.folderPath(folder.id).map((part) => part.name).join('/') }));
+    const names = paths.map(({ folder, path }) => `${path} [${folder.id}]`).join(', ');
+    const target = prompt(`Move ${ids.length} item(s) to which folder?\nEnter a name, full path, or folder ID.\nAvailable: ${names}\n(leave blank for All Files)`, '');
     if (target === null) return;
-    const dest = folders.find((f) => f.name.toLowerCase() === target.trim().toLowerCase());
-    await this.library.move(ids, target.trim() ? dest?.id ?? null : null);
+    const value = target.trim();
+    let destination: string | null = null;
+    if (value) {
+      const byId = folders.find((folder) => folder.id === value);
+      const matches = byId ? [byId] : paths.filter(({ folder, path }) =>
+        (value.includes('/') ? path : folder.name).toLowerCase() === value.toLowerCase(),
+      ).map(({ folder }) => folder);
+      if (matches.length === 0) {
+        this.toast.error('Folder not found', `No folder matches "${value}". Files have not been moved.`);
+        return;
+      }
+      if (matches.length > 1) {
+        this.toast.error('Ambiguous folder', `Several folders match "${value}". Enter a full path or folder ID.`);
+        return;
+      }
+      destination = matches[0].id;
+    }
+    await this.library.move(ids, destination);
     this.clearSelection();
   }
 

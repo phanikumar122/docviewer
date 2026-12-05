@@ -71,6 +71,7 @@ export interface EditorDoc {
   fileId: string;
   format: 'html' | 'markdown' | 'text';
   content: string;
+  name?: string;
   updatedAt: number;
 }
 

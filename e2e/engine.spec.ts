@@ -3,19 +3,11 @@ import { test, expect } from '@playwright/test';
 /**
  * Server-engine find & replace, end to end through the UI. The engine
  * (server/app.py) is started once by global setup; this test skips cleanly when
- * it isn't running (no server/.venv).
+ * no installation is present. Failed startup is a global setup error.
  */
-const ENGINE_URL = 'http://127.0.0.1:8787';
 
 test('server engine: true in-place find & replace', async ({ page }) => {
-  // Skip cleanly when the optional engine isn't available.
-  let healthy = false;
-  try {
-    healthy = (await (await fetch(`${ENGINE_URL}/api/health`)).json())?.ok === true;
-  } catch {
-    healthy = false;
-  }
-  test.skip(!healthy, 'Local PDF engine not running (server/.venv missing).');
+  test.skip(process.env['DOCUFLOW_E2E_ENGINE'] === 'absent', 'Optional local engine is not installed (server/.venv absent); run pnpm engine once.');
 
   await page.goto('/dashboard');
   await page.getByText('Getting Started.pdf').first().click();

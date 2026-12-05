@@ -132,11 +132,13 @@ export class FileDetailsComponent {
 
   protected openFile(): void {
     const f = this.file();
-    void this.library.markOpened(f.id);
     const meta = kindMeta(f.kind);
     if (meta.hasViewer || f.kind === 'pdf') void this.router.navigate(['/viewer', f.id]);
     else if (meta.hasEditor) void this.router.navigate(['/editor', f.id]);
-    else this.download();
+    else {
+      void this.library.markOpened(f.id);
+      void this.download();
+    }
     this.close.emit();
   }
 

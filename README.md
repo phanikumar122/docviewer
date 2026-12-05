@@ -2,8 +2,9 @@
 
 DocuFlow is a premium, dark-first document productivity web app built with **Angular 22**.
 It combines a universal file library, document viewers, in-browser PDF tools, an image
-converter and a document editor into one cohesive workspace. **All processing happens
-locally in your browser** — files are stored in IndexedDB and never uploaded to a server.
+converter and a document editor into one workspace. Browser tools process files on your
+device and store the library in IndexedDB. Office conversion, OCR, encryption, presentation
+editing and some PDF editing features use an optional local Python engine.
 
 ![stack](https://img.shields.io/badge/Angular-22-dd0031) ![tailwind](https://img.shields.io/badge/Tailwind-v4-38bdf8) ![pnpm](https://img.shields.io/badge/pnpm-11-f69220)
 
@@ -21,9 +22,14 @@ pnpm build          # production build  -> dist/docuflow
 pnpm test           # unit tests (Vitest)
 pnpm e2e            # end-to-end smoke tests (Playwright)
                     #   first time: pnpm exec playwright install chromium
+pnpm engine         # optional local processing API; first run installs Python dependencies
+pnpm test:engine    # engine regression tests; also sets up the engine if absent
+node --test server/engine-process.test.mjs  # portable startup/lifecycle regressions
 ```
 
-> Requires Node ≥ 22 and pnpm. On first run the app seeds a few **real demo documents**
+> Requires Node `^22.22.3 || ^24.15.0 || >=26.0.0` and pnpm 11 (tested with Node 24.21).
+> The local engine additionally requires Python ≥ 3.10 with venv/pip support.
+> On first run the app seeds a few **real demo documents**
 > (generated PDFs, Markdown, CSV, JSON, SVG) so every viewer and tool is immediately usable.
 > Demo files are marked with a dot and can be cleared from **Settings → Delete all data**.
 
@@ -34,7 +40,7 @@ Tailwind CSS v4 · Angular CDK (drag-drop) · Apache ECharts · GSAP · Lucide i
 IndexedDB (`idb`) · PDF.js (render/text) · pdf-lib (manipulation) · mammoth (DOCX→HTML) ·
 SheetJS (XLSX) · marked + DOMPurify (safe Markdown/HTML) · Vitest · Playwright.
 
-## What's implemented (and genuinely works)
+## Features
 
 **Shell & platform**
 - Collapsible sidebar, responsive top bar, global search, **command palette (⌘/Ctrl-K)**
@@ -72,7 +78,7 @@ warning, and export to HTML / Markdown / plain text into the library.
 **Settings** — storage usage, privacy explanation, and data management
 (clear activity, empty trash, delete all data).
 
-## Optional local engine: true in-place PDF text editing (`server/`)
+## Optional local engine (`server/`)
 
 The browser **Edit PDF → Find & replace** works with no backend: it covers each
 match with an opaque box and stamps the new text on top (now across split text
@@ -83,36 +89,38 @@ replacement re-inserted at the same baseline — run the optional local engine
 ([PyMuPDF](https://pymupdf.readthedocs.io/)):
 
 ```bash
-pnpm engine          # = bash server/run.sh — first run sets up server/.venv
+pnpm engine          # Windows, macOS and Linux; first run sets up server/.venv
 ```
 
 Then tick **Server engine** in the Find & replace panel. It binds to
-`127.0.0.1:8787` only and processes in memory, so the PDF never leaves your
-machine. See `server/README.md`. (It's targeted find/replace, not full paragraph
-reflow — that still needs an office round-trip; see below.)
-
-## Local engine (optional, bundled) — `server/`
-
-These run in the bundled local engine (`pnpm engine`, binds to `127.0.0.1`,
-files never leave your device). Each tool shows a status pill and a one-line
-start hint when the engine is off:
+`127.0.0.1:8787` only. Files stay on your machine; some conversions use temporary
+files that are removed afterward. See [server/README.md](server/README.md) for setup
+and limitations. These features also use the engine and show its connection status:
 
 - **PDF → Word** (editable `.docx` / `.doc`) and **Word → PDF** (`.docx` / `.doc` / RTF) —
   powered by headless Chrome + semantic HTML (`mammoth`) and `pdf2docx`, with automatic
-  ReportLab/PyMuPDF fallbacks. Tables, headings, lists, and images preserved cleanly.
+  ReportLab/PyMuPDF fallbacks. Conversion fidelity depends on the source layout and
+  available renderer.
 - **Excel ⇄ PDF** and **PowerPoint ⇄ PDF** (`.pptx` / `.ppt`) conversions —
-  slide deck engine preserving layouts, tables, and shapes; 200 DPI high-res slides with editable text overlays.
-- **OCR scanned PDFs** → searchable PDF (Tesseract via PyMuPDF).
+  including PDF slides with editable text overlays. Spreadsheet rendering supports
+  up to 2,000 rows and 40 columns per sheet; larger inputs return an explicit error.
+- **OCR scanned PDFs** → searchable PDF (requires Tesseract and language data).
 - **Paragraph reflow** in Edit PDF — rewrite a paragraph and re-wrap it in place.
 - **Edit Presentation** — edit slide text, reorder / delete slides in a `.pptx`.
 - **Password protect / unlock** — AES-256 encryption with permissions, and
   password removal (pdf-lib cannot encrypt, so this needs the engine).
 - **True in-place find & replace** in Edit PDF.
 
+The launcher uses the dependencies in `server/pyproject.toml`. Chrome/Chromium is
+optional for HTML printing; an available fallback renderer is used otherwise.
+OCR needs a separate Tesseract installation. Check `/api/health` for engine feature
+availability. Replacement/reflow reports an error if the requested text cannot fit;
+it does not return a partially edited PDF.
+
 **Edit Spreadsheet** (Excel/CSV, editable grid) runs fully in the browser via
 SheetJS — no engine needed.
 
-## Still requires a heavier engine (honestly **not** faked)
+## Editing limits
 
 - **XLSX / PPTX → their formats with full fidelity** editing of shape layout,
   charts and animations (we edit cell values and slide text, not graphical layout).
@@ -141,26 +149,43 @@ and document-processing logic kept out of UI components.
 
 Files are treated as sensitive: processed locally, stored in IndexedDB (never localStorage),
 object URLs revoked after use. Untrusted HTML/SVG (DOCX previews, Markdown, SVG images) is
-sanitised with DOMPurify. File size is validated (150 MB cap) and type detection does not
+sanitised with DOMPurify. File size is validated (150 MiB per file) and type detection does not
 trust the extension alone. A "delete all data" action wipes everything from the device.
+The engine allows an additional 1 MiB for multipart request overhead; this does not
+increase the per-file limit.
 
 ## Testing
 
-- **Unit** (Vitest): formatting helpers and file-kind detection — `pnpm test`.
-- **E2E** (Playwright): dashboard load + demo-data seeding, navigation, command palette,
-  tools catalog, and opening a PDF in the viewer — `pnpm e2e`.
+- **Unit** (Vitest): helpers, library operations, source validation and editor/backend
+  regressions — `pnpm test`.
+- **Engine** (unittest): processing safety and conversion regressions — `pnpm test:engine`.
+- **Startup** (Node): platform discovery, health checking and process lifecycle —
+  `node --test server/engine-process.test.mjs`.
+- **E2E** (Playwright): dashboard, navigation, viewers, editors, PDF tools and engine
+  conversion flows — `pnpm e2e`. The suite starts Angular on port 4280 and uses two
+  workers by default. Setup waits for the rendered Angular dashboard before
+  timed tests start; override parallelism with Playwright's `--workers` when appropriate.
+
+Run `pnpm engine` once before E2E to install the optional engine, then stop it or
+leave it running. E2E automatically starts the installed engine (Windows `Scripts/python.exe`
+or Unix `bin/python`) or reuses a healthy running one. If `server/.venv` is absent,
+engine tests explicitly skip. An incomplete virtualenv, startup crash or readiness
+timeout fails the run with diagnostic output instead of silently skipping coverage.
 
 ## Deployment
 
 `pnpm build` produces a static bundle in `dist/docuflow/browser`. Serve it from any static
 host (Netlify, Vercel, S3+CloudFront, nginx). Set a Content-Security-Policy and `Cross-Origin`
-headers as appropriate; no server runtime is required for the current feature set. To enable
-Office conversions / encryption / OCR, deploy a separate processing API and implement the
-corresponding engine behind the existing service interfaces.
+headers as appropriate. Browser features work without a server runtime. Engine-backed
+features require the local engine on the user's machine; the bundled Flask service is
+bound to loopback and is not a hosted multi-user API.
 
 ## Known limitations
 
 - DOCX preview is structural (mammoth), not pixel-exact; complex layouts may differ.
 - The rich-text editor uses `contenteditable`; it is not a full word processor.
 - PDF "compress" is a lossless re-save, not image recompression.
-- Spreadsheet/presentation editing and Office conversions need the backend described above.
+- Spreadsheet cell editing runs in the browser. Presentation editing and Office conversions
+  need the local engine described above.
+- OCR failures (including missing language data) return an error with page context;
+  text-only pages do not need OCR.

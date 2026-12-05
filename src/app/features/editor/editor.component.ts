@@ -21,7 +21,7 @@ import { LibraryService } from '../../core/services/library.service';
 import { ToastService } from '../../core/services/toast.service';
 import { sanitizeHtml } from '../../shared/util/sanitize';
 import { htmlToMarkdown } from './html-to-markdown';
-import { changeExt } from '../../shared/util/format';
+import { changeExt, uid } from '../../shared/util/format';
 import type { DocFile } from '../../core/models';
 
 type EditorMode = 'rich' | 'code';
@@ -37,6 +37,7 @@ type SaveState = 'idle' | 'saving' | 'saved' | 'unsaved';
 })
 export class EditorComponent {
   readonly id = input<string | undefined>(undefined);
+  readonly draft = input<string | undefined>(undefined);
 
   private readonly library = inject(LibraryService);
   private readonly toast = inject(ToastService);
@@ -52,35 +53,48 @@ export class EditorComponent {
   protected readonly mode = signal<EditorMode>('rich');
   protected readonly docName = signal('Untitled document');
   protected readonly loading = signal(false);
+  protected readonly loadError = signal('');
   protected readonly saveState = signal<SaveState>('idle');
   protected readonly code = signal('');
   protected readonly showExport = signal(false);
   protected readonly mdPreview = signal(false);
   protected readonly renderedPreview = signal<SafeHtml>('');
+  protected readonly richHtml = signal('<p><br></p>');
 
   /** True once the user has made an edit, to avoid saving the pristine seed. */
   private dirty = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private loadedForId: string | null | undefined = undefined;
+  private readonly fallbackDraftId = uid('doc');
+  private loadVersion = 0;
+  private revision = 0;
+  private saveInFlight: Promise<boolean> | null = null;
+  private destroyed = false;
 
   protected readonly isMarkdown = computed(() => this.file()?.kind === 'markdown');
 
   constructor() {
     effect(() => {
       const f = this.file();
-      const key = this.id() ?? null;
+      if (this.id() && !this.library.loaded()) {
+        this.loading.set(true);
+        return;
+      }
+      const key = this.id() ?? `new_${this.draft() || this.fallbackDraftId}`;
       if (this.loadedForId === key) return;
       this.loadedForId = key;
-      void this.loadInitial(f);
+      void this.loadInitial(f, key, ++this.loadVersion);
     });
 
     this.destroyRef.onDestroy(() => {
       if (this.saveTimer) clearTimeout(this.saveTimer);
+      this.destroyed = true;
+      this.loadVersion++;
     });
 
     // Warn before leaving with unsaved changes.
     const beforeUnload = (e: BeforeUnloadEvent) => {
-      if (this.saveState() === 'unsaved' || this.saveState() === 'saving') {
+      if (this.dirty || this.saveInFlight) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -89,45 +103,73 @@ export class EditorComponent {
     this.destroyRef.onDestroy(() => window.removeEventListener('beforeunload', beforeUnload));
   }
 
-  private async loadInitial(file: DocFile | undefined): Promise<void> {
+  private async loadInitial(file: DocFile | undefined, key: string, version: number): Promise<void> {
     this.dirty = false;
+    this.revision = 0;
     this.saveState.set('idle');
-    if (!file) {
-      // New document → blank rich editor
-      this.mode.set('rich');
-      this.docName.set('Untitled document');
-      queueMicrotask(() => {
-        const el = this.richRef()?.nativeElement;
-        if (el) el.innerHTML = '<p><br></p>';
-      });
-      return;
-    }
-
-    this.docName.set(file.name);
+    this.loadError.set('');
+    this.code.set('');
+    this.richHtml.set('<p><br></p>');
+    this.docName.set(file?.name ?? 'Untitled document');
     this.loading.set(true);
     try {
+      if (this.id() && !file) throw new Error('The document is no longer in your library.');
+      if (!file || file.kind === 'word') {
+        let draft = await this.library.getDraft(key);
+        if (!this.isCurrentLoad(version)) return;
+        if (!file && !draft) {
+          const legacy = await this.library.getDraft('new');
+          if (!this.isCurrentLoad(version)) return;
+          if (legacy) {
+            // Recover the former shared draft once, without giving later new
+            // documents the same content. Keep the original until copied.
+            await this.library.saveDraft(key, legacy.content, 'html', legacy.name);
+            await this.library.deleteDraft('new');
+            draft = legacy;
+          }
+        }
+        if (!this.isCurrentLoad(version)) return;
+        if (draft) {
+          this.mode.set('rich');
+          this.richHtml.set(sanitizeHtml(draft.content));
+          if (draft.name) this.docName.set(draft.name);
+          this.saveState.set('saved');
+          return;
+        }
+        if (!file) {
+          this.mode.set('rich');
+          return;
+        }
+      }
       const blob = await this.library.getBlob(file.id);
-      if (!blob) throw new Error('missing');
+      if (!this.isCurrentLoad(version)) return;
+      if (!blob) throw new Error('The document content is missing.');
       if (file.kind === 'word') {
-        this.mode.set('rich');
         const { value } = await mammoth.convertToHtml({ arrayBuffer: await blob.arrayBuffer() });
-        const safe = sanitizeHtml(value || '<p><br></p>');
-        queueMicrotask(() => {
-          const el = this.richRef()?.nativeElement;
-          if (el) el.innerHTML = safe;
-        });
+        if (!this.isCurrentLoad(version)) return;
+        this.mode.set('rich');
+        this.richHtml.set(sanitizeHtml(value || '<p><br></p>'));
         this.toast.info('Imported from Word', 'Formatting is approximate. Export as HTML/Markdown to save a copy.');
       } else {
         // text / markdown / json / xml → code editor
+        const content = await blob.text();
+        if (!this.isCurrentLoad(version)) return;
         this.mode.set('code');
-        this.code.set(await blob.text());
+        this.code.set(content);
         if (this.isMarkdown()) void this.updatePreview();
       }
-    } catch {
-      this.toast.error('Could not open for editing');
+    } catch (error) {
+      if (!this.isCurrentLoad(version)) return;
+      const detail = error instanceof Error ? error.message : 'Unable to read this document.';
+      this.loadError.set(detail);
+      this.toast.error('Could not open for editing', detail);
     } finally {
-      this.loading.set(false);
+      if (this.isCurrentLoad(version)) this.loading.set(false);
     }
+  }
+
+  private isCurrentLoad(version: number): boolean {
+    return !this.destroyed && this.loadVersion === version;
   }
 
   // ---- rich text commands ------------------------------------------------
@@ -208,6 +250,11 @@ export class EditorComponent {
     this.markDirty();
   }
 
+  protected onNameInput(value: string): void {
+    this.docName.set(value);
+    if (this.mode() === 'rich') this.markDirty();
+  }
+
   protected onCodeInput(value: string): void {
     this.code.set(value);
     this.markDirty();
@@ -215,33 +262,53 @@ export class EditorComponent {
   }
 
   private markDirty(): void {
+    if (this.loading() || this.loadError()) return;
     this.dirty = true;
+    this.revision++;
     this.saveState.set('unsaved');
     if (this.saveTimer) clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => void this.autosave(), 900);
+    this.saveTimer = setTimeout(() => void this.flushPendingSave(), 900);
   }
 
   // ---- autosave (draft + write-back for existing text files) -------------
-  private async autosave(): Promise<void> {
-    if (!this.dirty) return;
-    this.saveState.set('saving');
-    const f = this.file();
+  async flushPendingSave(): Promise<boolean> {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    if (this.saveInFlight) return this.saveInFlight;
+    this.saveInFlight = this.persistChanges();
     try {
-      if (f && this.mode() === 'code') {
-        // Write text content straight back to the existing file.
-        await this.library.updateContent(f.id, new Blob([this.code()], { type: f.mime || 'text/plain' }));
-      } else {
-        // Rich / new doc → persist a draft keyed by file id (or 'new').
-        await this.library.saveDraft(f?.id ?? 'new', this.currentHtml(), 'html');
-      }
-      this.saveState.set('saved');
-    } catch {
-      this.saveState.set('unsaved');
+      return await this.saveInFlight;
+    } finally {
+      this.saveInFlight = null;
     }
   }
 
+  private async persistChanges(): Promise<boolean> {
+    while (this.dirty) {
+      const revision = this.revision;
+      const f = this.file();
+      const key = this.loadedForId!;
+      this.saveState.set('saving');
+      try {
+        if (f && this.mode() === 'code') {
+          await this.library.updateContent(f.id, new Blob([this.code()], { type: f.mime || 'text/plain' }));
+        } else {
+          await this.library.saveDraft(key, this.currentHtml(), 'html', this.docName());
+        }
+        // A keystroke during a write needs another write before navigation.
+        if (this.revision === revision) this.dirty = false;
+      } catch (error) {
+        this.saveState.set('unsaved');
+        this.toast.error('Could not save changes', error instanceof Error ? error.message : 'Please try saving again.');
+        return false;
+      }
+    }
+    if (this.saveState() !== 'idle') this.saveState.set('saved');
+    return true;
+  }
+
   protected currentHtml(): string {
-    return this.richRef()?.nativeElement.innerHTML ?? '';
+    return this.richRef()?.nativeElement.innerHTML ?? this.richHtml();
   }
 
   private currentPlainText(): string {
@@ -251,6 +318,7 @@ export class EditorComponent {
   // ---- export / save-as --------------------------------------------------
   protected async exportAs(format: 'html' | 'md' | 'txt'): Promise<void> {
     this.showExport.set(false);
+    if (!await this.flushPendingSave()) return;
     const name = this.docName().trim() || 'document';
     let blob: Blob;
     let outName: string;
@@ -272,17 +340,17 @@ export class EditorComponent {
         outName = changeExt(name, 'txt');
       }
     }
-    const doc = await this.library.saveOutput(blob, outName, 'editor', this.file()?.folderId ?? null, 'edit', `Exported ${outName}`);
-    this.saveState.set('saved');
-    this.dirty = false;
-    this.toast.success('Saved to library', outName);
-    void this.router.navigate(['/viewer', doc.id]);
+    try {
+      const doc = await this.library.saveOutput(blob, outName, 'editor', this.file()?.folderId ?? null, 'edit', `Exported ${outName}`);
+      this.toast.success('Saved to library', outName);
+      void this.router.navigate(['/viewer', doc.id]);
+    } catch (error) {
+      this.toast.error('Could not save to library', error instanceof Error ? error.message : 'Please try again.');
+    }
   }
 
   protected async saveText(): Promise<void> {
-    if (this.saveTimer) clearTimeout(this.saveTimer);
-    await this.autosave();
-    this.toast.success('Saved');
+    if (await this.flushPendingSave()) this.toast.success('Saved');
   }
 
   private wrapHtml(body: string): string {
@@ -295,8 +363,12 @@ export class EditorComponent {
   }
 
   private async updatePreview(): Promise<void> {
-    const html = await marked.parse(this.code());
-    this.renderedPreview.set(this.sanitizer.bypassSecurityTrustHtml(sanitizeHtml(html)));
+    const content = this.code();
+    const version = this.loadVersion;
+    const html = await marked.parse(content);
+    if (this.isCurrentLoad(version) && content === this.code()) {
+      this.renderedPreview.set(this.sanitizer.bypassSecurityTrustHtml(sanitizeHtml(html)));
+    }
   }
 
   protected back(): void {

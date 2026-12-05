@@ -1,5 +1,6 @@
 import { Routes } from '@angular/router';
 import { ShellComponent } from './layout/shell.component';
+import { identifyNewDraft, saveBeforeLeavingEditor } from './features/editor/editor.guards';
 
 export const routes: Routes = [
   {
@@ -55,11 +56,15 @@ export const routes: Routes = [
   {
     path: 'editor',
     title: 'Editor · DocuFlow',
+    canActivate: [identifyNewDraft],
+    canDeactivate: [saveBeforeLeavingEditor],
+    runGuardsAndResolvers: 'paramsOrQueryParamsChange',
     loadComponent: () => import('./features/editor/editor.component').then((m) => m.EditorComponent),
   },
   {
     path: 'editor/:id',
     title: 'Editor · DocuFlow',
+    canDeactivate: [saveBeforeLeavingEditor],
     loadComponent: () => import('./features/editor/editor.component').then((m) => m.EditorComponent),
   },
   {

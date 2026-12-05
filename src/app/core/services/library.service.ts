@@ -303,13 +303,17 @@ export class LibraryService {
   }
 
   /** Upsert the editor's autosave draft for a document (keyed by source file id). */
-  async saveDraft(fileId: string, content: string, format: 'html' | 'markdown' | 'text' = 'html'): Promise<void> {
-    await this.db.putEditorDoc({ id: `draft_${fileId}`, fileId, format, content, updatedAt: Date.now() });
+  async saveDraft(fileId: string, content: string, format: 'html' | 'markdown' | 'text' = 'html', name?: string): Promise<void> {
+    await this.db.putEditorDoc({ id: `draft_${fileId}`, fileId, format, content, name, updatedAt: Date.now() });
   }
 
-  async getDraft(fileId: string): Promise<{ content: string; updatedAt: number } | undefined> {
+  async getDraft(fileId: string): Promise<{ content: string; updatedAt: number; name?: string } | undefined> {
     const doc = await this.db.getEditorDoc(`draft_${fileId}`);
-    return doc ? { content: doc.content, updatedAt: doc.updatedAt } : undefined;
+    return doc ? { content: doc.content, updatedAt: doc.updatedAt, name: doc.name } : undefined;
+  }
+
+  async deleteDraft(fileId: string): Promise<void> {
+    await this.db.deleteEditorDocByFile(fileId);
   }
 
   // ---- folders -----------------------------------------------------------

@@ -5,13 +5,15 @@ import { PDFDocument, StandardFonts } from 'pdf-lib';
  * Office + security tools end to end through the UI, backed by the local engine
  * (started once by global setup; these tests skip cleanly when it's absent).
  */
-const ENGINE_URL = 'http://127.0.0.1:8787';
 
 // Engine conversions share one Flask process; run this file's tests serially so
 // parallel heavy conversions don't queue past their timeouts.
 test.describe.configure({ mode: 'serial' });
 // Conversions are CPU-heavy and contend with other engine-using specs.
-test.beforeEach(() => test.slow());
+test.beforeEach(() => {
+  test.skip(process.env['DOCUFLOW_E2E_ENGINE'] === 'absent', 'Optional local engine is not installed (server/.venv absent); run pnpm engine once.');
+  test.slow();
+});
 
 async function enginePdf(): Promise<Buffer> {
   const doc = await PDFDocument.create();
@@ -23,9 +25,6 @@ async function enginePdf(): Promise<Buffer> {
 }
 
 async function ensureEngine(page: import('@playwright/test').Page): Promise<void> {
-  let ok = false;
-  try { ok = (await (await fetch(`${ENGINE_URL}/api/health`)).json())?.ok === true; } catch { ok = false; }
-  test.skip(!ok, 'Local engine not running (server/.venv missing).');
   await expect(page.getByText('running')).toBeVisible({ timeout: 10_000 });
 }
 
@@ -160,9 +159,6 @@ test('Reflow a paragraph in Edit PDF', async ({ page }) => {
   const pdf = Buffer.from(await doc.save());
 
   await page.goto('/tools/edit');
-  let ok = false;
-  try { ok = (await (await fetch(`${ENGINE_URL}/api/health`)).json())?.ok === true; } catch { ok = false; }
-  test.skip(!ok, 'Local engine not running.');
 
   const chooser = page.waitForEvent('filechooser');
   await page.getByText(/Drag & drop/i).first().click();

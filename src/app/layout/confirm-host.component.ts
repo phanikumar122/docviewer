@@ -9,7 +9,7 @@ import { ConfirmService } from '../core/services/confirm.service';
   template: `
     @if (confirm.active(); as c) {
       <div class="fixed inset-0 z-[80] flex items-center justify-center p-4" role="dialog" aria-modal="true">
-        <div class="cf-backdrop absolute inset-0 bg-black/55 backdrop-blur-sm" (click)="confirm.respond(false)"></div>
+        <div class="cf-backdrop absolute inset-0 bg-black/55" (click)="confirm.respond(false)"></div>
         <div class="cf-panel relative w-full max-w-sm rounded-[--radius-lg] border border-line-strong bg-bg-elevated p-5 shadow-[var(--shadow-pop)]">
           <div class="flex items-start gap-3">
             <div

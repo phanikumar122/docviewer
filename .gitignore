@@ -47,5 +47,6 @@ Thumbs.db
 
 # Python engine (server/)
 server/.venv/
+server/*.egg-info/
 __pycache__/
 *.pyc

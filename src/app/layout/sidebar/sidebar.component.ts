@@ -9,7 +9,7 @@ import { NAV_SECTIONS } from '../nav.config';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, RouterLinkActive, IconComponent],
   host: {
-    class: 'flex h-full w-full flex-col bg-surface',
+    class: 'flex h-full w-full flex-col bg-ink text-ink-fg',
   },
   template: `
     <!-- Brand -->
@@ -23,17 +23,17 @@ import { NAV_SECTIONS } from '../nav.config';
       @if (!collapsed()) {
         <div class="min-w-0">
           <div class="truncate text-[15px] font-semibold leading-tight">DocuFlow</div>
-          <div class="truncate text-[11px] text-subtle">Document workspace</div>
+          <div class="truncate text-[11px] text-ink-fg-muted">Document workspace</div>
         </div>
       }
     </div>
 
     <!-- Nav -->
     <nav class="flex-1 overflow-y-auto px-3 py-2">
-      @for (section of sections; track section.label) {
+      @for (section of sections; track section) {
         <div class="mb-1.5">
           @if (section.label && !collapsed()) {
-            <div class="px-2 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-subtle">
+            <div class="px-2 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wider text-ink-fg-muted">
               {{ section.label }}
             </div>
           } @else if (section.label && collapsed()) {
@@ -45,7 +45,7 @@ import { NAV_SECTIONS } from '../nav.config';
               routerLinkActive="active-nav"
               [routerLinkActiveOptions]="{ exact: item.exact ?? false }"
               (click)="onNavigate()"
-              class="group relative mb-0.5 flex items-center gap-3 rounded-[--radius-sm] px-2.5 py-2 text-sm font-medium text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+              class="group relative mb-0.5 flex items-center gap-3 rounded-[--radius-sm] px-2.5 py-2 text-sm font-medium text-ink-fg-muted transition-colors hover:bg-white/5 hover:text-ink-fg"
               [class.justify-center]="collapsed()"
               [attr.title]="collapsed() ? item.label : null"
             >
@@ -60,11 +60,11 @@ import { NAV_SECTIONS } from '../nav.config';
     </nav>
 
     <!-- Collapse toggle (desktop only) -->
-    <div class="hidden border-t p-3 md:block">
+    <div class="hidden border-t border-ink-line p-3 md:block">
       <button
         type="button"
         (click)="ui.toggleSidebar()"
-        class="btn btn-ghost flex w-full items-center gap-3 rounded-[--radius-sm] px-2.5 py-2 text-sm text-muted hover:text-fg"
+        class="btn flex w-full items-center gap-3 rounded-[--radius-sm] px-2.5 py-2 text-sm text-ink-fg-muted hover:bg-white/5 hover:text-ink-fg"
         [class.justify-center]="collapsed()"
       >
         <app-icon [name]="collapsed() ? 'panel-left' : 'panel-left-close'" [size]="18" />
@@ -76,8 +76,8 @@ import { NAV_SECTIONS } from '../nav.config';
   `,
   styles: `
     .active-nav {
-      background-color: var(--accent-soft);
-      color: var(--accent-soft-fg);
+      background-color: color-mix(in oklab, white 9%, var(--ink));
+      color: var(--ink-fg);
     }
     .active-nav::before {
       content: '';
@@ -88,7 +88,7 @@ import { NAV_SECTIONS } from '../nav.config';
       width: 3px;
       transform: translateY(-50%);
       border-radius: 0 3px 3px 0;
-      background-color: var(--accent);
+      background-color: var(--highlight);
     }
   `,
 })

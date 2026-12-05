@@ -1,101 +1,97 @@
-import {
-  ChangeDetectionStrategy,
-  Component,
-  DestroyRef,
-  ElementRef,
-  afterNextRender,
-  inject,
-  signal,
-} from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, afterNextRender, computed, inject, signal } from '@angular/core';
+import { Router, RouterLink } from '@angular/router';
+import { gsap } from 'gsap';
 import { IconComponent, type IconName } from '../../shared/components/icon.component';
+import { UploadService } from '../../core/services/upload.service';
+import { CATEGORY_LABELS, TOOLS, type ToolCategory } from '../pdf-tools/tools.catalog';
 
-interface Feature {
-  icon: IconName;
-  title: string;
-  body: string;
-}
+interface Feature { icon: IconName; title: string; body: string; }
 
-interface ToolGroup {
-  label: string;
-  icon: IconName;
-  items: string[];
-}
-
-/**
- * Marketing landing page shown at `/`. Self-contained (its own nav + footer),
- * no app shell. Emerald "light & airy" premium language. Scroll reveals are
- * IntersectionObserver-driven and collapse under prefers-reduced-motion.
- */
 @Component({
-  selector: 'app-landing',
-  changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent],
-  templateUrl: './landing.component.html',
-  styleUrl: './landing.component.css',
+  selector: 'app-landing', changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [RouterLink, IconComponent], templateUrl: './landing.component.html', styleUrl: './landing.component.css',
   host: { class: 'block min-h-dvh bg-bg text-fg' },
 })
 export class LandingComponent {
   private readonly host = inject(ElementRef<HTMLElement>);
+  private readonly upload = inject(UploadService);
+  private readonly router = inject(Router);
+  private motionContext?: gsap.Context;
+  private workflowTimeline?: gsap.core.Timeline;
   protected readonly mobileOpen = signal(false);
   protected readonly year = new Date().getFullYear();
-
-  protected readonly formats = [
-    'PDF', 'Word', 'Excel', 'PowerPoint', 'Images', 'Markdown', 'CSV', 'JSON', 'XML', 'Text',
+  protected readonly importState = signal<'idle' | 'importing' | 'success' | 'error'>('idle');
+  protected readonly importMessage = signal('');
+  protected readonly dragging = signal(false);
+  protected readonly activeCategory = signal<ToolCategory>('convert');
+  protected readonly workflowStep = signal(0);
+  protected readonly categories = (Object.keys(CATEGORY_LABELS) as ToolCategory[]).map((id) => ({ id, label: CATEGORY_LABELS[id] }));
+  protected readonly visibleTools = computed(() => TOOLS.filter((tool) => tool.category === this.activeCategory() && tool.implemented).slice(0, 5));
+  protected readonly formats = ['PDF', 'Word', 'Excel', 'PowerPoint', 'Images', 'Markdown', 'CSV', 'JSON', 'Text'];
+  protected readonly workflow = [
+    { title: 'Bring a file in', body: 'Choose a document from your device and keep it in your browser library.', icon: 'upload' as IconName },
+    { title: 'Make your changes', body: 'Open, organize, annotate or convert with the tools you need.', icon: 'square-pen' as IconName },
+    { title: 'Keep the result', body: 'Save it to your local library or download a copy when you are ready.', icon: 'download' as IconName },
   ];
-
   protected readonly features: Feature[] = [
-    { icon: 'wrench', title: 'A complete PDF toolkit', body: 'Merge, split, rotate, organize, compress, watermark and number pages without leaving the tab.' },
-    { icon: 'book-open', title: 'Read almost anything', body: 'A built-in viewer for PDFs, Office files, images, markdown and structured text.' },
-    { icon: 'square-pen', title: 'Edit real PDFs', body: 'Click any line to retype it, white out text, add signatures, shapes and images.' },
-    { icon: 'arrow-right-left', title: 'Convert in a click', body: 'PDF to Word, Excel, PowerPoint and back, plus OCR for scanned documents.' },
-    { icon: 'shield-check', title: 'Private by default', body: 'Files are processed in your browser and stored locally. Nothing is uploaded.' },
-  ];
-
-  protected readonly toolGroups: ToolGroup[] = [
-    { label: 'Organize', icon: 'files', items: ['Merge PDF', 'Split PDF', 'Organize pages', 'Rotate pages', 'Compress'] },
-    { label: 'Convert', icon: 'arrow-right-left', items: ['PDF to Word', 'Word to PDF', 'Excel to PDF', 'PowerPoint to PDF', 'OCR scanned PDF'] },
-    { label: 'Edit', icon: 'square-pen', items: ['Edit PDF text', 'Watermark', 'Page numbers', 'Images to PDF', 'Document editor'] },
-    { label: 'Protect', icon: 'lock', items: ['Password protect', 'Unlock PDF', 'Extract text', 'PDF to images', 'Spreadsheet editor'] },
+    { icon: 'files', title: 'A useful library', body: 'Find recent and starred documents, organize folders and pick up where you left off.' },
+    { icon: 'book-open', title: 'Read and work in one place', body: 'Open PDFs, Office files, images, markdown and structured text in the workspace.' },
+    { icon: 'wrench', title: 'Tools for real document tasks', body: 'Merge, split, rotate, annotate, convert and more through focused workflows.' },
   ];
 
   constructor() {
     const destroyRef = inject(DestroyRef);
     afterNextRender(() => {
-      const reduce =
-        typeof window !== 'undefined' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      const root = this.host.nativeElement as HTMLElement;
-      const els = Array.from(root.querySelectorAll('[data-reveal]')) as HTMLElement[];
-      if (reduce || !('IntersectionObserver' in window)) {
-        els.forEach((el) => el.classList.add('in'));
-        return;
-      }
-      const io = new IntersectionObserver(
-        (entries) => {
-          for (const e of entries) {
-            if (e.isIntersecting) {
-              (e.target as HTMLElement).classList.add('in');
-              io.unobserve(e.target);
-            }
-          }
-        },
-        { rootMargin: '0px 0px -8% 0px', threshold: 0.12 },
-      );
-      els.forEach((el) => io.observe(el));
-      // Safety net: never leave content hidden if the observer never fires.
-      const fallback = window.setTimeout(() => els.forEach((el) => el.classList.add('in')), 2600);
-      destroyRef.onDestroy(() => {
-        clearTimeout(fallback);
-        io.disconnect();
-      });
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      this.motionContext = gsap.context(() => {
+        gsap.timeline().from('.hero-reveal', { y: 18, opacity: 0, duration: 0.58, ease: 'power2.out', stagger: 0.09, clearProps: 'all' });
+        this.workflowTimeline = gsap.timeline({ paused: true }).fromTo('.workflow-document',
+          { y: 12, scale: 0.97, opacity: 0.78 },
+          { y: 0, scale: 1, opacity: 1, duration: 0.32, ease: 'power2.out', immediateRender: false },
+        );
+      }, this.host.nativeElement);
     });
+    destroyRef.onDestroy(() => this.motionContext?.revert());
   }
 
-  protected toggleMobile(): void {
-    this.mobileOpen.update((v) => !v);
+  protected toggleMobile(): void { this.mobileOpen.update((value) => !value); }
+  protected closeMobile(): void { this.mobileOpen.set(false); }
+  protected onFileInput(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    if (input.files?.length) void this.importFiles(Array.from(input.files));
+    input.value = '';
   }
-  protected closeMobile(): void {
-    this.mobileOpen.set(false);
+  protected onDragOver(event: DragEvent): void { event.preventDefault(); this.dragging.set(true); }
+  protected onDragLeave(event: DragEvent): void { event.preventDefault(); this.dragging.set(false); }
+  protected onDrop(event: DragEvent): void {
+    event.preventDefault(); this.dragging.set(false);
+    const files = event.dataTransfer?.files;
+    if (files?.length) void this.importFiles(Array.from(files));
+  }
+  protected nextWorkflowStep(): void { this.workflowStep.update((step) => (step + 1) % this.workflow.length); this.animateWorkflow(); }
+  protected replayWorkflow(): void { this.workflowStep.set(0); this.animateWorkflow(); }
+  private animateWorkflow(): void {
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) this.workflowTimeline?.restart();
+  }
+  private async importFiles(files: File[]): Promise<void> {
+    if (!files.length) return;
+    this.importState.set('importing');
+    this.importMessage.set(`Adding ${files.length} file${files.length === 1 ? '' : 's'} to your local library…`);
+    try {
+      const imported = await this.upload.importAll(files, null);
+      const failed = this.upload.items().find((item) => item.error)?.error;
+      if (!imported.length) {
+        this.importState.set('error');
+        this.importMessage.set(failed ?? 'The selected files could not be added. Please try again.');
+        return;
+      }
+      this.importState.set(failed ? 'error' : 'success');
+      this.importMessage.set(failed ? `Added ${imported.length} file${imported.length === 1 ? '' : 's'}; one or more files could not be imported. ${failed}` : `Added ${imported.length} file${imported.length === 1 ? '' : 's'} to your local library. Opening your workspace…`);
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      await this.router.navigate(['/files']);
+    } catch (error) {
+      this.importState.set('error');
+      this.importMessage.set(error instanceof Error ? error.message : 'The selected files could not be added. Please try again.');
+    }
   }
 }

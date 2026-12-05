@@ -1,6 +1,6 @@
-import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { chromium, type FullConfig } from '@playwright/test';
+import { startLocalEngine } from '../server/engine-process.mjs';
 
 /**
  * One shared local engine for the whole test run. Starting/stopping it per-spec
@@ -9,26 +9,36 @@ import { join } from 'node:path';
  * function that stops only an engine we actually started.
  */
 const ROOT = join(__dirname, '..');
-const PY = join(ROOT, 'server', '.venv', 'bin', 'python');
-const URL = 'http://127.0.0.1:8787';
 
-async function healthy(): Promise<boolean> {
+export default async function globalSetup(config: FullConfig): Promise<(() => Promise<void>) | void> {
+  const engine = await startLocalEngine({ serverDir: join(ROOT, 'server') });
+  // Workers inherit this result. Only a genuinely absent installation may skip;
+  // a crashed engine after successful setup must fail its dependent tests.
+  process.env['DOCUFLOW_E2E_ENGINE'] = engine.available ? 'available' : 'absent';
   try {
-    return (await fetch(`${URL}/api/health`)).ok;
-  } catch {
-    return false;
+    // The dev server serves index.html before its first dependency transforms
+    // and Angular bootstrap finish. Complete that startup once, under the
+    // startup budget, before workers begin their 30-second interaction tests.
+    const deadline = Date.now() + 120_000;
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      const baseURL = config.projects[0].use.baseURL ?? 'http://localhost:4280';
+      await page.goto(new URL('/dashboard', baseURL).toString(), {
+        waitUntil: 'domcontentloaded',
+        timeout: Math.max(1, deadline - Date.now()),
+      });
+      await page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }).waitFor({
+        state: 'visible',
+        timeout: Math.max(1, deadline - Date.now()),
+      });
+      console.info('[app] Angular dashboard is ready.');
+    } finally {
+      await browser.close();
+    }
+  } catch (error) {
+    await engine.stop?.();
+    throw error;
   }
-}
-
-export default async function globalSetup(): Promise<(() => Promise<void>) | void> {
-  if (!existsSync(PY)) return; // engine optional — specs skip when it's absent
-  if (await healthy()) return; // reuse an already-running engine (e.g. dev `pnpm engine`)
-  const engine = spawn(PY, ['app.py'], { cwd: join(ROOT, 'server'), stdio: 'ignore' });
-  for (let i = 0; i < 80; i++) {
-    if (await healthy()) break;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  return async () => {
-    engine.kill('SIGTERM');
-  };
+  return engine.stop;
 }

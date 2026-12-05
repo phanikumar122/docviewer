@@ -30,7 +30,7 @@ interface Command {
   imports: [IconComponent],
   template: `
     <div class="fixed inset-0 z-[70] flex items-start justify-center p-4 pt-[12vh]" (click)="close()">
-      <div class="palette-backdrop absolute inset-0 bg-black/50 backdrop-blur-sm"></div>
+      <div class="palette-backdrop absolute inset-0 bg-black/50"></div>
       <div
         class="palette-panel relative w-full max-w-xl overflow-hidden rounded-[--radius-lg] border border-line-strong bg-bg-elevated shadow-[var(--shadow-pop)]"
         (click)="$event.stopPropagation()"

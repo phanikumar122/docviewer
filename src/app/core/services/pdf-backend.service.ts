@@ -105,34 +105,17 @@ export class PdfBackendService {
 
   /** Send the PDF to the engine for a true in-place find & replace. */
   async replace(bytes: ArrayBuffer, opts: ReplaceOptions): Promise<ReplaceResult> {
-    const form = new FormData();
-    form.append('file', new Blob([bytes], { type: 'application/pdf' }), 'document.pdf');
-    form.append(
-      'options',
-      JSON.stringify({
-        find: opts.find,
-        replace: opts.replace,
-        matchCase: !!opts.matchCase,
-        wholeWord: !!opts.wholeWord,
-      }),
-    );
-    const res = await fetch(`${this.baseUrl()}/api/replace`, { method: 'POST', body: form });
-    if (!res.ok) {
-      let detail = `HTTP ${res.status}`;
-      try {
-        const err = (await res.json()) as { error?: string };
-        if (err.error) detail = err.error;
-      } catch {
-        /* non-JSON error body */
-      }
-      this.status.set('down');
-      throw new Error(detail);
-    }
-    const matches = Number(res.headers.get('X-Matches') ?? '0');
-    const pages = Number(res.headers.get('X-Pages') ?? '0');
-    const out = new Uint8Array(await res.arrayBuffer());
-    this.status.set('up');
-    return { bytes: out, matches, pages };
+    const result = await this.postFile('/api/replace', bytes, 'document.pdf', {
+      find: opts.find,
+      replace: opts.replace,
+      matchCase: !!opts.matchCase,
+      wholeWord: !!opts.wholeWord,
+    });
+    return {
+      bytes: result.bytes,
+      matches: Number(result.headers.get('X-Matches') ?? '0'),
+      pages: Number(result.headers.get('X-Pages') ?? '0'),
+    };
   }
 
   /** POST a file + options to an engine endpoint and return the raw bytes. */
@@ -147,6 +130,8 @@ export class PdfBackendService {
       this.status.set('down');
       throw new Error(e instanceof Error ? e.message : 'Could not reach the engine.');
     }
+    // An HTTP response proves the engine is reachable even if this file failed.
+    this.status.set('up');
     if (!res.ok) {
       let detail = `HTTP ${res.status}`;
       try {

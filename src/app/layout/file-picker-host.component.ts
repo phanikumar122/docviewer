@@ -14,7 +14,7 @@ import type { DocFile } from '../core/models';
   template: `
     @if (picker.request(); as req) {
       <div class="fixed inset-0 z-[75] flex items-center justify-center p-4" role="dialog" aria-modal="true">
-        <div class="fp-backdrop absolute inset-0 bg-black/55 backdrop-blur-sm" (click)="picker.cancel()"></div>
+        <div class="fp-backdrop absolute inset-0 bg-black/55" (click)="picker.cancel()"></div>
         <div class="fp-panel relative flex max-h-[80vh] w-full max-w-lg flex-col overflow-hidden rounded-[--radius-lg] border border-line-strong bg-bg-elevated shadow-[var(--shadow-pop)]">
           <div class="flex items-center justify-between border-b px-4 py-3">
             <h2 class="font-semibold">{{ req.title }}</h2>

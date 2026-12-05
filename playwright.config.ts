@@ -7,6 +7,8 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
+  // Angular's dev compilation and document conversion share host resources.
+  workers: 2,
   retries: 0,
   reporter: 'list',
   globalSetup: './e2e/global-engine.ts',

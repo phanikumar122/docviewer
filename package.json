@@ -8,7 +8,8 @@
     "watch": "ng build --watch --configuration development",
     "test": "ng test",
     "e2e": "playwright test",
-    "engine": "bash server/run.sh"
+    "engine": "node server/run.mjs",
+    "test:engine": "node server/run.mjs --test"
   },
   "private": true,
   "packageManager": "pnpm@11.28.5",
@@ -33,7 +34,7 @@
     "rxjs": "~7.8.0",
     "tailwindcss": "^4.3.3",
     "tslib": "^2.3.0",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@angular/build": "^22.2.2",

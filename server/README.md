@@ -6,41 +6,93 @@ A small **local** service that powers DocuFlow's engine-backed tools:
   replacement (not a cover box).
 - **Password protect / unlock** — AES-256 encryption with permissions, and
   password removal (pdf-lib can't encrypt, so this needs the engine).
-- **PDF → Word** — editable `.docx` (or legacy `.doc`) via `pdf2docx` with layout,
-  tables, headings, and images; robust PyMuPDF fallback ensures conversions never fail.
-- **Word → PDF** — high-fidelity render via headless Chrome + semantic HTML (`mammoth`)
-  with styled tables, headings, and lists; automatic ReportLab fallback; supports `.docx`, `.doc`, and RTF.
+- **PDF → Word** — editable `.docx` (or legacy `.doc`) via `pdf2docx`, with a
+  PyMuPDF fallback. Fidelity depends on source layout.
+- **Word → PDF** — headless Chrome + semantic HTML (`mammoth`), with a ReportLab
+  fallback; supports `.docx`, `.doc`, and RTF. Available renderers affect fidelity.
 - **Excel ⇄ PDF** — `.xlsx` → PDF (openpyxl + reportlab, grid/merges) and PDF
-  tables → `.xlsx` (PyMuPDF `find_tables`).
-- **PowerPoint → PDF** — high-fidelity slide deck generation with accurate slide dimensions,
-  custom fonts, colors, shapes, and tables via headless Chrome & ReportLab; supports `.pptx` and `.ppt`.
-- **PDF → PowerPoint** — crisp 200 DPI slide generation with native editable text overlays
-  preserving positioning, fonts, and colors (`.pptx` / `.ppt`).
+  tables → `.xlsx` (PyMuPDF `find_tables`). Excel→PDF checks worksheet bounds
+  before loading and limits expanded workbook XML to 256 MiB.
+- **PowerPoint → PDF** — slide rendering via headless Chrome or ReportLab;
+  supports `.pptx` and `.ppt`, with format/layout limitations.
+- **PDF → PowerPoint** — rendered slide backgrounds plus editable text overlays
+  (`.pptx` / `.ppt`). Text is removed from the background before adding the
+  overlays, so moving/deleting text does not reveal a duplicate underneath.
 - **OCR** — make a scanned PDF searchable (Tesseract via PyMuPDF); pages that
   already have text are kept, image pages get an invisible text layer.
 - **Reflow** — rewrite a whole paragraph and re-wrap it inside its box.
 - **Presentation editing** — read a `.pptx`'s text outline, then apply text
   edits + slide delete/reorder.
 
-- Engine: [PyMuPDF](https://pymupdf.readthedocs.io/) + pdf2docx + reportlab. No
-  LibreOffice / system packages required.
-- Binds to `127.0.0.1:8787` only. Files are processed in memory and handed
-  straight back — **nothing is stored and nothing leaves the machine.**
+- Engine: PyMuPDF + pdf2docx + reportlab. LibreOffice is not required.
+- Binds to `127.0.0.1:8787` only. Files stay on the machine. Some conversion
+  paths use temporary files that are removed after processing; the engine has
+  no persistent document library.
 - Entirely optional: the browser-only tools work without it.
 
 ## Run
 
-```bash
-cd server
-./run.sh          # first run creates .venv and installs deps, then serves
-# or, from the project root:
-pnpm engine
+Install Node/pnpm for the app, plus **Python ≥ 3.10 with venv/pip** for the engine.
+Then, from the project root on Windows, macOS or Linux:
+
+```sh
+pnpm install
+pnpm engine        # node server/run.mjs
 ```
+
+The launcher creates `server/.venv` if absent, installs the project and its
+dependencies from `pyproject.toml`, and starts `app.py`. It finds `py -3`, `python`
+or `python3` as appropriate; no Bash or manual virtualenv activation is needed.
+Later runs reuse the installation. `server/run.sh` remains a Unix wrapper for
+the same Node launcher.
+
+- **OCR:** install Tesseract and the needed language data separately. Tesseract
+  must be on PATH. Set `TESSDATA_PREFIX` to the tessdata directory if language
+  discovery fails. A scanned-page OCR failure returns an error; it does not
+  return an unchanged PDF as a successful result.
+- **HTML printing:** Chrome/Chromium on PATH is optional. The engine also checks
+  its supported Playwright cache locations on Linux; use PATH for a portable
+  setup. A fallback renderer is used when Chrome cannot print.
+- **Health:** open [the health endpoint](http://127.0.0.1:8787/api/health) to
+  inspect the engine version and available features. This does not guarantee
+  that a particular OCR language is installed.
+
+Stop the service with Ctrl-C. To update/repair dependencies after changing
+`pyproject.toml`, use the virtualenv's own Python from the project root:
+
+```powershell
+# Windows PowerShell
+& server/.venv/Scripts/python.exe -m pip install -e ./server
+```
+
+```sh
+# macOS / Linux
+server/.venv/bin/python -m pip install -e ./server
+```
+
+An existing `.venv` without its platform's interpreter is reported as a broken
+installation. Recreate that virtualenv with Python before trying again.
 
 Then in the app open **Edit PDF → Find & replace**, tick **Server engine**
 (the status dot turns green), type your find/replace and hit **Replace in
 document**. The edited PDF re-opens in the editor; download it or **Save** to
 overwrite the library original.
+
+## Tests
+
+```sh
+pnpm test:engine    # creates/reuses .venv, runs unittest discovery for test*.py
+node --test server/engine-process.test.mjs  # interpreter/startup/teardown regressions
+pnpm exec playwright install chromium      # first E2E run only
+pnpm e2e           # starts Angular and the installed engine, or reuses a healthy engine
+```
+
+Playwright waits for the rendered Angular dashboard and uses two workers by default.
+With neither a virtualenv nor a healthy
+running engine, engine-backed tests explicitly skip. Once an engine is installed,
+startup failure fails global setup with captured process output. A reused engine
+is left running; only an engine started by the suite is stopped at teardown.
+Run one E2E invocation at a time because separate runs share the same local ports.
 
 ## API
 
@@ -81,14 +133,21 @@ straddle two spans fall back to a stamp at the match origin.
 
 ## Notes & limits
 
+- Maximum upload size is **150 MiB per file**. Requests allow an additional
+  1 MiB for multipart fields and options; oversized files/bodies return HTTP 413.
+- Excel→PDF supports up to **2,000 rows and 40 columns per worksheet**, with a
+  **256 MiB expanded workbook XML** limit checked before loading. Larger inputs
+  return an explicit error identifying the limit or sheet dimensions.
+- Replacement and paragraph reflow are atomic: an insertion failure or text
+  that cannot fit at the supported minimum size (5 pt) returns an error instead
+  of a PDF with removed/missing content. The original input remains available.
 - Replacement glyphs come from the Base-14 fonts (Helvetica / Times / Courier,
   with bold & italic). The engine picks the closest match to the original, but
   glyphs those fonts can't encode (most non-Latin scripts) are dropped —
   embedding a Unicode font is a possible follow-up. A span re-rendered this way
   uses the matched Base-14 face, so a document set in an unusual font will show
   the edited line(s) in the nearest standard face.
-- This is targeted find & replace, **not** full document reflow. It re-flows the
-  text *within* each matched line, but does not re-wrap the surrounding
-  paragraph. For free paragraph re-editing you'd convert PDF→DOCX with
-  LibreOffice/OnlyOffice, which is a heavier, lossier round-trip.
+- Find & replace re-flows text *within* each matched line, but does not re-wrap the surrounding
+  paragraph. The separate Reflow endpoint re-wraps a single paragraph inside
+  its box. Neither provides full document reflow across pages.
 - The port is overridable in the browser via `window.DOCUFLOW_ENGINE_URL`.
